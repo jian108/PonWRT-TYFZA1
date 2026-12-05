@@ -31,9 +31,50 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  prebuild-honk:
+    name: Prebuild honk-core (aarch64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout honk source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: QiuSimons/luci-app-daeuniverse
+          ref: 3c4cf95a9aaee1eb86f586f4c3881543eb5b934e
+          path: daeuniverse
+      - name: Resolve honk toolchain pins
+        shell: bash
+        run: ./daeuniverse/honk/honk_toolchain.sh | tee "$RUNNER_TEMP/honk-toolchain.env"
+      - name: Install host build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang llvm libbpf-dev cmake libclang-dev zstd file
+          . "$RUNNER_TEMP/honk-toolchain.env"
+          curl -fsSL --retry 3 -o /tmp/bpf-linker.tar.zst \
+            "https://github.com/aya-rs/bpf-linker/releases/download/v${BPF_LINKER_VERSION}/bpf-linker-x86_64-unknown-linux-musl.tar.zst"
+          echo "${BPF_LINKER_SHA256}  /tmp/bpf-linker.tar.zst" | sha256sum -c -
+          sudo tar --zstd -xf /tmp/bpf-linker.tar.zst -C /usr/local/bin
+          bpf-linker --version
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: latest
+      - name: Build honk-core for aarch64
+        shell: bash
+        run: ./daeuniverse/honk/build_honk_core.sh aarch64 "$RUNNER_TEMP/honk-core.bin"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: honk-core-aarch64
+          path: ${{ runner.temp }}/honk-core.bin
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
   firmware:
     runs-on: ubuntu-24.04
     timeout-minutes: 360
+    needs: prebuild-honk
     env:
       GH_TOKEN: ${{ github.token }}
       RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
@@ -43,6 +84,11 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
+      - name: Download prebuilt honk-core
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: honk-core-aarch64
+          path: artifacts/honk
       - name: Check release source
         if: ${{ !inputs.build_only }}
         run: |
@@ -125,6 +171,7 @@ jobs:
           TYFZA1_RUNTIME_INPUTS: ${{ github.workspace }}/artifacts/runtime-inputs
           TYFZA1_SIGNING_KEYS: ${{ github.workspace }}/artifacts/signing
           TYFZA1_CONFIG: ${{ inputs.config_file }}
+          HONK_CORE_BIN: ${{ github.workspace }}/artifacts/honk/honk-core.bin
         run: |
           export PATH="/usr/lib/llvm-18/bin:$PATH"
           sh port/scripts/build.sh sources/openwrt "$(nproc)" 2>&1 | tee artifacts/build.log

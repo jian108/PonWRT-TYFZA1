@@ -31,12 +31,29 @@ if [ -e "$TREE/package/luci-theme-argon" ] && [ ! -L "$TREE/package/luci-theme-a
     exit 1
 fi
 ln -sfn "$ARGON" "$TREE/package/luci-theme-argon"
-./scripts/feeds update packages luci
+./scripts/feeds update packages luci daeuniverse
+# honk-core is cross-compiled (Rust + eBPF + zig) in a dedicated CI job and
+# injected here as a prebuilt binary. build_honk_core.sh --if-needed treats a
+# binary with no .stamp as prebuilt, so the firmware runner needs no Rust/zig.
+if [ -n "${HONK_CORE_BIN:-}" ]; then
+    [ -f "$HONK_CORE_BIN" ] || { echo "HONK_CORE_BIN not found: $HONK_CORE_BIN" >&2; exit 1; }
+    mkdir -p feeds/daeuniverse/honk/files
+    cp -f "$HONK_CORE_BIN" feeds/daeuniverse/honk/files/honk-core.bin
+    chmod +x feeds/daeuniverse/honk/files/honk-core.bin
+    rm -f feeds/daeuniverse/honk/files/honk-core.bin.stamp
+    echo "Injected prebuilt honk-core into daeuniverse feed"
+else
+    echo "WARNING: HONK_CORE_BIN is not set; honk would be built from source" >&2
+fi
 cp "$P/port/host-patches/190-ttyd-foreign-uv-loop.patch" feeds/packages/utils/ttyd/patches/
 ttyd_defaults="$P/port/host-patches/191-ttyd-package-defaults.patch"
 git -C feeds/packages apply --reverse --check "$ttyd_defaults" 2>/dev/null || git -C feeds/packages apply "$ttyd_defaults"
 sh "$P/port/scripts/apply-luci-patches.sh" "$TREE"
 printf '%s\n' "$PACKAGES" | xargs ./scripts/feeds install cgi-io luasrcdiet luci
+# honk + Doona LuCI: install from the daeuniverse feed when selected.
+if printf '%s\n' "$PACKAGES" | grep -qx 'honk'; then
+    ./scripts/feeds install honk luci-app-daeuniverse luci-i18n-daeuniverse-zh-cn
+fi
 # Existing build trees retain .config; select the new default there as well.
 sed -i '/^CONFIG_PACKAGE_luci-theme-argon=/d; /^# CONFIG_PACKAGE_luci-theme-argon is not set$/d; /^CONFIG_PACKAGE_luci-i18n-argon-config-zh-cn=/d; /^# CONFIG_PACKAGE_luci-i18n-argon-config-zh-cn is not set$/d' .config
 printf '%s\n' 'CONFIG_PACKAGE_luci-theme-argon=y' 'CONFIG_PACKAGE_luci-i18n-argon-config-zh-cn=y' >> .config
